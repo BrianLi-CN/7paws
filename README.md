@@ -105,20 +105,18 @@ xattr -cr /Applications/7paws.app
 - 只需要这两项权限，没有第三处。
 - Apple Silicon 使用 `aarch64` 包，Intel 使用 `x64` 包；不要在 DMG 或下载目录里直接运行。
 
-如果勾选后提示仍在：
+如果勾选后提示仍在，尤其是从旧版更新后：
 
-1. 从菜单栏彻底退出 7paws，确认没有残留进程；
-2. 确认应用位于 `/Applications`，且架构与机器一致；
-3. 清除隔离属性和旧授权：
+1. 从菜单栏完全退出 7paws。把当前版本放在 `/Applications` 或 `~/Applications` 并从那里打开一次，让系统注册正确的副本。
+2. 在「设备控制与数据访问」（旧版 macOS 为「辅助功能」）和「输入监控」中，用 **−** 移除旧的 7paws 条目。
+3. 在两个列表中分别用 **+** 添加当前要运行的 `7paws.app`，打开两个开关，再从同一路径重新启动。文件选择器可按 **⌘⇧G** 输入路径。
+
+ad-hoc 签名的授权绑定到具体构建。旧条目的开关即使显示为开启，macOS 也可能拒绝新版读取全局输入。如果旧条目仍未清除，可以在终端只重置 7paws 的这两项授权，然后重新添加并启动当前版本。
 
 ```bash
-xattr -cr /Applications/7paws.app
-tccutil reset All com.qoder.7paws
+tccutil reset Accessibility com.qoder.7paws
+tccutil reset ListenEvent com.qoder.7paws
 ```
-
-4. 在「辅助功能」和「输入监控」中用 **+** 重新添加 `/Applications/7paws.app`，打开两个开关；完全退出后重新启动。
-5. macOS 26/27 上如果开关已经打开、但启动时仍弹出「7paws 想控制此 Mac 并访问你的数据」：先把两个开关关掉再打开，让系统把授权重新绑定到当前构建，然后完全退出并重新启动。发布包使用 ad-hoc 签名，授权绑定到具体构建，升级后可能需要重新确认一次。
-6. 如果仍然无效，正式分发需要 Developer ID 签名与公证。
 
 ## Windows 安装
 

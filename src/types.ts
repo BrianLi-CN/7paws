@@ -23,6 +23,12 @@ export interface CustomCat {
   spots: CatSpot[];
 }
 
+export type PetCharacter = "cat" | "yier" | "bubu";
+
+export function isPetCharacter(value: unknown): value is PetCharacter {
+  return value === "cat" || value === "yier" || value === "bubu";
+}
+
 export interface AppSettings {
   x: number | null;
   y: number | null;
@@ -36,6 +42,7 @@ export interface AppSettings {
   runAsAdmin: boolean;
   privacyMode: boolean;
   leftMouse: boolean;
+  character: PetCharacter;
   coat: string;
   sleepMinutes: number;
   idleActions: boolean;

@@ -178,6 +178,7 @@ fn execute_tool(name: &str, args: &Value) -> Value {
                 .collect();
             ok_text(json!({
                 "activeCatId": settings.coat,
+                "activeCharacter": settings.character,
                 "storagePath": cats::cats_path().to_string_lossy(),
                 "builtin": builtin,
                 "custom": custom
@@ -203,7 +204,7 @@ fn execute_tool(name: &str, args: &Value) -> Value {
                 .unwrap_or(true);
             if activate {
                 let mut settings = config::load_settings();
-                settings.coat = saved.id.clone();
+                settings.select_cat(saved.id.clone());
                 config::save_settings(&settings);
             }
             ok_text(json!({ "status": "saved", "activated": activate, "cat": saved }))
@@ -219,7 +220,7 @@ fn execute_tool(name: &str, args: &Value) -> Value {
                 return err_text(&format!("Cat '{id}' not found. Available ids: {ids:?}"));
             }
             let mut settings = config::load_settings();
-            settings.coat = id.clone();
+            settings.select_cat(id.clone());
             config::save_settings(&settings);
             ok_text(json!({ "status": "switched", "activeCatId": id }))
         }

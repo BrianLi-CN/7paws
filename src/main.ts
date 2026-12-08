@@ -8,7 +8,7 @@ import { ReminderController } from "./reminder.ts";
 import { defaultSettings } from "./defaults";
 import { CAPTURE_BACKGROUNDS } from "./captureBackgrounds";
 import { applyStaticI18n, resolveLanguage, setLanguage } from "./i18n";
-import type { AppSettings, CatInput, CustomCat } from "./types";
+import { isPetCharacter, type AppSettings, type CatInput, type CustomCat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
 
@@ -51,13 +51,15 @@ function applyStreamBackdrop() {
 }
 
 function bindPointer() {
-  const canvas = stage.querySelector("canvas");
-  if (!canvas) return;
   let lastOverHead: boolean | null = null;
 
-  canvas.addEventListener("pointerdown", async (e) => {
-    if (e.button !== 0) return;
-    if (scene.pickHead(e.clientX, e.clientY)) return;
+  stage.addEventListener("pointerdown", async (e) => {
+    const canvas = e.target;
+    if (!(canvas instanceof HTMLCanvasElement) || e.button !== 0) return;
+    if (scene.pickHead(e.clientX, e.clientY)) {
+      if (!win7Mode && e.isTrusted) canvas.setPointerCapture(e.pointerId);
+      return;
+    }
 
     if (!isTauri) return;
     if (win7Mode) {
@@ -74,9 +76,9 @@ function bindPointer() {
     }
   });
 
-  canvas.addEventListener("pointermove", (e) => {
+  stage.addEventListener("pointermove", (e) => {
     const overHead = !!scene.pickHead(e.clientX, e.clientY);
-    canvas.style.cursor = overHead ? "pointer" : "default";
+    stage.style.cursor = overHead ? "pointer" : "default";
     if (win7Mode && overHead !== lastOverHead) {
       lastOverHead = overHead;
       void invoke("win7_set_over_head", { over: overHead });
@@ -143,6 +145,8 @@ async function boot() {
   }
 
   const params = new URLSearchParams(location.search);
+  const debugCharacter = params.get("character");
+  if (!isTauri && isPetCharacter(debugCharacter)) settings.character = debugCharacter;
   const debugCoat = params.get("previewCoat");
   if (debugCoat && COATS.some((c) => c.id === debugCoat)) settings.coat = debugCoat;
   applyStreamBackdrop();
@@ -176,9 +180,15 @@ async function boot() {
 
   if (isTauri) {
     await listen<CatInput>("cat-input", (ev) => scene.handleInput(ev.payload));
+    await listen("pet-exit", () => {
+      const duration = scene.playExit();
+      const finish = () => void invoke("finish_pet_exit").catch(() => undefined);
+      if (duration > 0) window.setTimeout(finish, duration + 60);
+      else finish();
+    });
     if (win7Mode) {
       await listen<{ kind: "move" | "down" | "up"; x: number; y: number; button: number }>("win7-pointer", (ev) => {
-        const canvas = stage.querySelector("canvas");
+        const canvas = stage.querySelector("canvas:not([hidden])");
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
         const type = ev.payload.kind === "move" ? "pointermove" : ev.payload.kind === "down" ? "pointerdown" : "pointerup";

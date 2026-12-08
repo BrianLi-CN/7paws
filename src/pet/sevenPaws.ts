@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppSettings, CatInput, CustomCat, PawSide } from "../types";
+import type { AppSettings, CatInput, CustomCat, PawSide, PetCharacter } from "../types";
 import { catAudio } from "../audio";
+import { BearLayer } from "./bearLayer";
 import { buildCoatPalette, type CoatPalette } from "./catPalette";
 
 type Region = [number, number, number, number];
@@ -23,6 +24,8 @@ interface RefCatApi {
   setLayout(layout: string): void;
   setAfterRender(callback: (() => void) | null): void;
   captureFrame(opacity: number): ImageData | null;
+  playExit(): number;
+  releasePet(): void;
   destroy(): void;
 }
 
@@ -30,7 +33,7 @@ declare global {
   interface Window {
     createCat?: (
       host: HTMLElement,
-      options?: { coat?: string; sleepMinutes?: number; idleActions?: boolean; pixelRatio?: number; win7Capture?: boolean; manualRender?: boolean; onError?: (message: string) => void; onDebug?: (message: string) => void },
+      options?: { createBearLayer?: (host: HTMLElement, reduceMotion: boolean, preview: URLSearchParams) => BearLayer; character?: PetCharacter; coat?: string; sleepMinutes?: number; idleActions?: boolean; pixelRatio?: number; win7Capture?: boolean; manualRender?: boolean; onError?: (message: string) => void; onDebug?: (message: string) => void },
     ) => RefCatApi | null;
   }
 }
@@ -71,6 +74,8 @@ export class SevenPawsPet {
     this.audioEnabled = audioEnabled;
     if (!window.createCat) throw new Error("3D cat renderer is missing");
     const api = window.createCat(host, {
+      createBearLayer: (element, reduceMotion, preview) => new BearLayer(element, reduceMotion, preview),
+      character: settings.character,
       coat: settings.coat,
       sleepMinutes: settings.sleepMinutes,
       idleActions: settings.idleActions,
@@ -88,7 +93,7 @@ export class SevenPawsPet {
     this.layout = settings.keyboardLayout;
     this.onRegions = onRegions;
 
-    catAudio.setEnabled(audioEnabled && (settings.purrPet || settings.purrSleep));
+    if (audioEnabled) catAudio.setEnabled(settings.character === "cat" && (settings.purrPet || settings.purrSleep));
     this.applyOptions(settings);
     this.api.setLayout(this.layout);
     this.clearInput();
@@ -97,7 +102,7 @@ export class SevenPawsPet {
     if (audioEnabled || onRegions) {
       this.purrTimer = window.setInterval(() => {
         if (this.audioEnabled) {
-          const state = this.api.state();
+          const state = this.settings.character === "cat" ? this.api.state() : "";
           const target = state === "petting" && this.settings.purrPet
             ? 0.85
             : state === "sleeping" && this.settings.purrSleep
@@ -131,6 +136,7 @@ export class SevenPawsPet {
       case "mouseUp":
         this.buttons.delete(ev.button);
         this.api.setInput(this.keys, this.buttons);
+        if (ev.button === "left") this.api.releasePet();
         break;
       case "mouseWheel":
         if (ev.delta) this.api.mouseWheel(ev.delta);
@@ -191,9 +197,10 @@ export class SevenPawsPet {
     if (next.leftMouse !== prev.leftMouse || next.privacyMode !== prev.privacyMode) {
       this.clearInput();
     }
-    if (this.audioEnabled && (next.purrPet !== prev.purrPet || next.purrSleep !== prev.purrSleep)) {
-      const wasEnabled = prev.purrPet || prev.purrSleep;
-      const nowEnabled = next.purrPet || next.purrSleep;
+    if (next.character !== prev.character) this.refreshHitRegions();
+    if (this.audioEnabled) {
+      const wasEnabled = prev.character === "cat" && (prev.purrPet || prev.purrSleep);
+      const nowEnabled = next.character === "cat" && (next.purrPet || next.purrSleep);
       if (wasEnabled !== nowEnabled) catAudio.setEnabled(nowEnabled);
       if (!nowEnabled) catAudio.setPurrIntensity(0);
     }
@@ -229,6 +236,10 @@ export class SevenPawsPet {
 
   release(code: string) {
     this.handleInput({ kind: "keyUp", code });
+  }
+
+  playExit() {
+    return this.api.playExit();
   }
 
   destroy() {
@@ -277,6 +288,7 @@ export class SevenPawsPet {
   private applyOptions(settings: AppSettings) {
     this.host.style.opacity = String(settings.opacity);
     const options: Record<string, unknown> = {
+      character: settings.character,
       showKeyboard: true,
       showMouse: true,
       followKeys: true,

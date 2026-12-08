@@ -13,6 +13,8 @@ let renderer;
 try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: !!options.win7Capture }); }
 catch (e) { if (options.onError) options.onError(String(e)); return null; }
 renderer.setPixelRatio(options.pixelRatio > 0 ? options.pixelRatio : Math.min(1.5, devicePixelRatio || 1));   // [7paws] cap DPR: 2x framebuffers cost far more memory than they show
+// Let the stage stylesheet manage visibility when switching between the canvas layers.
+renderer.domElement.style.display = '';
 stageEl.appendChild(renderer.domElement);
 renderer.domElement.addEventListener('webglcontextlost', event => { event.preventDefault(); if (options.onError) options.onError('WebGL context lost'); });
 const scene = new THREE.Scene();
@@ -493,6 +495,35 @@ function drawLimb(p, shoulder) {
   p.root.position.copy(shoulder); p.root.scale.setScalar(legRadius(0) * 1.02);
 }
 
+// The original bear painter composites the shared 3D devices between its own drawing layers.
+const catParts = [cat, ...Object.values(paws).flatMap(p => [p.rim, p.core, p.root, p.foot])];
+let character = 'cat', bearLayer = null, activeBear = null;
+let fastTypingAt = 0, sweatAt = -Infinity;
+function showCharacter(next) {
+  if (next !== 'yier' && next !== 'bubu') next = 'cat';
+  if (next === character || activeBear?.action === 'exit') return;
+  const t = performance.now();
+  if (next !== 'cat' && !bearLayer) bearLayer = options.createBearLayer(stageEl, reduceMotion, VIEW);
+  bearLayer?.setCharacter(next === 'cat' ? null : next, t);
+  character = next;
+  activeBear = next === 'cat' ? null : bearLayer;
+  renderer.domElement.hidden = !!activeBear;
+  catParts.forEach(part => { part.visible = !activeBear; });
+  fastTypingAt = t;
+  sweatAt = -Infinity;
+  S.pet = false;
+  S.happyUntil = 0;
+  wake(t);
+}
+
+function playExit() {
+  if (!activeBear) return 0;
+  const t = performance.now();
+  wake(t);
+  endPet();
+  return activeBear.playExit(t);
+}
+
 /* ---------- coats and backgrounds ---------- */
 const COATS = [
   { id: 'tuxedo', name: '奶牛猫', fur: '#151515', patch: '#f8f6ef', line: '#8b8f86', eye: '#e2b93b', whisker: '#f4f4ee', stripe: '#151515', inner: '#151515' },
@@ -557,7 +588,10 @@ const sleeping = t => S.sleepAt && t > S.sleepAt;
 if (VIEW.get('eyes') === 'shut') { S.blinkUntil = 1e13; S.blinkAt = 1e14; } if (VIEW.get('eyes') === 'happy') S.happyUntil = 1e13; if (VIEW.get('coat')) setTimeout(() => setCoat(+VIEW.get('coat')), 0); if (VIEW.get('wall')) setTimeout(() => setWall(+VIEW.get('wall')), 0);   // preview switches
 let SLEEP_AFTER = VIEW.get('sleep') ? +VIEW.get('sleep') * 1000 : (options.sleepMinutes || 5) * 60000;              // falls asleep by itself after this long without keys or mouse
 const zzz = document.createElement('div'); zzz.className = 'zzz'; zzz.innerHTML = '<span>Z</span><span>Z</span><span>Z</span>'; stageEl.appendChild(zzz);
-const wake = t => { if (S.sleepAt) { S.sleepAt = 0; S.blinkUntil = t + 320; S.blinkAt = t + 620; S.wokeAt = t; S.bounceAt = t + 150; } S.lastInput = t; S.act = null; S.nextAct = t + rnd(6000, 11000); resumeFrameLoop(); };
+const wake = t => { if (S.sleepAt) { S.sleepAt = 0; S.blinkUntil = t + 320; S.blinkAt = t + 620; S.wokeAt = t; S.bounceAt = t + 150; } S.lastInput = t; S.act = null; S.nextAct = t + rnd(6000, 11000);
+  activeBear?.wake(t);
+  resumeFrameLoop();
+};
 
 function land(p, t) {
   p.landed = true; p.landedAt = t; S.thump = 1; S.thumpSide = p.side === 'L' ? -1 : 1; S.jolt = t;
@@ -568,6 +602,10 @@ function strike(side, x, z, t, key) {
   const p = paws[side]; if (!p.landed) land(p, t);
   if (p.mode === 'up') p.pos.copy(UP[side]);
   p.from.copy(p.pos); p.to.set(x, KEY_TOP + 0.09, z); p.tapAt = p.mode === 'up' ? t - RISE : t; p.landed = false; p.pending = key || null; p.mode = 'key';
+  if (activeBear) {
+    if (t - S.lastKey > 300) fastTypingAt = t;
+    if (t - fastTypingAt >= 3000) sweatAt = t;
+  }
   S.lastKey = t; lastStrikeAt = t; S.rate = Math.min(12, S.rate + 1); S.lastSide = side;
 }
 function keyDown(code, t = performance.now()) {
@@ -613,18 +651,40 @@ const nudgeMouse = (dx, dy) => {
   S.wigZ = clamp(S.wigZ - dy, -0.12, 0.12);
 };
 on('pointermove', e => { const r = stageEl.getBoundingClientRect(); S.pointer = { x: (e.clientX - r.left) / r.width * 2 - 1, y: (e.clientY - r.top) / r.height * 2 - 1 };
+  activeBear?.pointerMove(e.clientX, e.clientY);
   if (e.pointerType === 'touch') return;
   if (lastPointer) { const dx = e.clientX - lastPointer.x, dy = e.clientY - lastPointer.y; if (Math.abs(dx) + Math.abs(dy) > 2) { const t = performance.now(); wake(t); S.lastMouse = t; nudgeMouse(dx * 0.004, dy * 0.004); } }
   lastPointer = { x: e.clientX, y: e.clientY }; });
 // Only a press on the head is a pet: the eyes arch shut and the head leans into the hand for as long as it is held.
 const petRay = new THREE.Raycaster(), petAt = new THREE.Vector2();
-const onHeadAt = e => { if (!stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return 0; const r = renderer.domElement.getBoundingClientRect(); petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1)); petRay.setFromCamera(petAt, camera);
-  if (!petRay.intersectObject(head, true).length) return 0; proj.setFromMatrixPosition(head.matrixWorld).project(camera); return petAt.x > proj.x ? -1 : 1; };
-on('pointerdown', e => { if (e.button !== 0) return; const t = performance.now(), side = onHeadAt(e); wake(t); if (side) { S.pet = true; S.petSide = side; S.happyUntil = 1e15; return; }
+const onHeadAt = (e, beginGesture = false) => {
+  if (!stageEl.contains(e.target) || (e.target.closest && e.target.closest('button, input, a'))) return 0;
+  if (activeBear) {
+    const part = activeBear.hitAt(e.clientX, e.clientY);
+    if (part && beginGesture) activeBear.pointerDown(part, e.clientX, e.clientY);
+    return part ? 1 : 0;
+  }
+  const r = stageEl.getBoundingClientRect();
+  if (!r.width || !r.height) return 0;
+  petAt.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height * 2 - 1));
+  petRay.setFromCamera(petAt, camera);
+  if (!petRay.intersectObject(head, true).length) return 0;
+  proj.setFromMatrixPosition(head.matrixWorld).project(camera);
+  const side = petAt.x > proj.x ? -1 : 1;
+  return side;
+};
+on('pointerdown', e => {
+  if (e.button !== 0) return;
+  const t = performance.now(), side = onHeadAt(e, true);
+  wake(t);
+  if (side) { S.pet = true; S.petSide = side; S.happyUntil = 1e15; }
 });
 on('pointerout', e => { /* keep the last global cursor position for gaze tracking */ });
-const endPet = () => { if (S.pet) { S.pet = false; S.happyUntil = performance.now() + 900; } };
-on('pointerup', endPet); on('pointercancel', endPet);
+const endPet = () => {
+  activeBear?.releasePointer();
+  if (S.pet) { S.pet = false; S.happyUntil = performance.now() + 900; }
+};
+on('pointerup', endPet); on('pointercancel', endPet); on('blur', endPet);
 $('btnDemo').onclick = () => { if (demo) stopDemo(); else { demo = true; demoI = 0; demoNext = performance.now() + 300; $('btnDemo').textContent = '停止演示'; hintEl.textContent = '演示中，敲任意键接管'; } };
 $('btnSleep').onclick = () => { stopDemo(); S.sleepAt = performance.now() + 300; S.lastKey = S.lastMouse = -1e9; };
 $('btnSpin').onclick = () => { S.spinning = true; S.spin = 0; };
@@ -639,6 +699,38 @@ function runDemo(t) {
 
 /* ---------- frame ---------- */
 const shoulderW = V(0, 0, 0), proj = V(0, 0, 0), tmpGoal = V(0, 0, 0);
+function stagePoint(x, y, z) {
+  proj.set(x, y, z).project(camera);
+  return { x: (proj.x + 1) / 2, y: (1 - proj.y) / 2 };
+}
+// During the original kick the keyboard and mouse move independently.
+function paintBearDevice(part, paint) {
+  const keyboardVisible = board.visible;
+  const mouseVisible = mouseGroup.visible;
+  board.visible = keyboardVisible && part === 'keyboard';
+  mouseGroup.visible = mouseVisible && part === 'mouse';
+  try {
+    renderer.render(scene, camera);
+    paint();
+  } finally {
+    board.visible = keyboardVisible;
+    mouseGroup.visible = mouseVisible;
+  }
+}
+function bearPaw(p, time) {
+  const since = time - p.tapAt;
+  if (since < STRIKE + 105 || p.held) {
+    const swing = clamp(since / 66, 0, 1);
+    const pressed = p.landed && p.held ? 1 : 0;
+    return { aim: stagePoint(p.to.x, KEY_TOP - pressed * 0.045 + board.position.y, p.to.z), swing, pressDepth: pressed };
+  }
+  if (p.side === MOUSE_PAW && S.mouseLean > 0.015) {
+    const mouse = mouseGroup.position;
+    return { aim: stagePoint(mouse.x, 0.23, mouse.z), swing: S.mouseLean, pressDepth: 0, mouseGrip: 1 };
+  }
+  const swing = 1 - smooth(STRIKE + 105, STRIKE + 310, since);
+  return swing > 0 ? { aim: stagePoint(p.to.x, KEY_TOP, p.to.z), swing, pressDepth: 0 } : null;
+}
 let renderTimer = 0, debugTicks = 0;
 // [7paws] frame budget: high-refresh screens do not need a redraw per vsync, and a resting cat
 // needs far fewer than an active one. Paint at 60 FPS when busy, ~18 FPS idle, ~12 FPS asleep.
@@ -656,8 +748,8 @@ function frame() {
   if (!manualRender && lastDirectFrame > 0 && refreshSamples < 6) { const gap = t - lastDirectFrame; if (gap >= 3.2 && gap <= 25) { refreshMs = refreshSamples === 0 ? gap : Math.min(refreshMs, gap); refreshSamples += 1; } }
   const ease = k => 1 - Math.exp(-dt * k);
   runDemo(t);
-  if (!S.sleepAt && !demo && t - S.lastInput > SLEEP_AFTER) S.sleepAt = t;
-  if (VIEW.get('pose')) { S.act = VIEW.get('pose'); S.actUntil = t + (+VIEW.get('left') || 900); }   // preview switch: hold one idle action at a chosen moment
+  if (!S.sleepAt && !demo && !activeBear?.animating && t - S.lastInput > SLEEP_AFTER) S.sleepAt = t;
+  if (!activeBear && VIEW.get('pose')) { S.act = VIEW.get('pose'); S.actUntil = t + (+VIEW.get('left') || 900); }   // preview switch: hold one idle action at a chosen moment
   const typing = t - S.lastKey < 3000, hover = VIEW.has('hover') || t - S.lastKey < 900, asleep = sleeping(t);   // hover: paws stay raised only briefly after the last key
   if (demo && t < S.demoMouse) { S.lastMouse = t; S.wigX = Math.sin(t / 170) * 0.12; S.wigZ = Math.cos(t / 230) * 0.08; S.mouseDown = S.demoMouse - t < 900 && S.demoMouse - t > 650; }
   const mouseOn = mouseGroup.visible && t - S.lastMouse < 1600 && !asleep, mousing = mouseGroup.visible && t - S.lastMouse < 2200 && S.lastMouse > S.lastKey && !asleep;   // paw on the mouse / whole attention on the mouse
@@ -671,7 +763,7 @@ function frame() {
   if (dead) return;
   // [7paws] busy drives the frame rate; idle actions, blinks and sleep Zzz stay at the low rate.
   const settling = asleep && t - (S.sleepAt || 0) < 900;
-  const busy = settling || (!asleep && (t - S.lastKey < 3000 || t - S.lastMouse < 2400 || S.pet || t < S.happyUntil || mouseOn || mousing || S.chips.length > 0));
+  let busy = settling || (!asleep && (t - S.lastKey < 3000 || t - S.lastMouse < 2400 || S.pet || t < S.happyUntil || mouseOn || mousing || S.chips.length > 0));
   const w = stageEl.clientWidth, h = stageEl.clientHeight; if (!w || !h) { scheduleFrame(); return; }
   zzz.style.fontSize = (w * 0.063) + 'px';
   if (renderer.domElement.width !== Math.round(w * renderer.getPixelRatio()) || renderer.domElement.height !== Math.round(h * renderer.getPixelRatio())) { renderer.setSize(w, h, false); camera.aspect = w / h; camera.fov = w / h < 1 ? 38 : 31; camera.updateProjectionMatrix(); }
@@ -709,7 +801,7 @@ function frame() {
   // head
   const happy = t < S.happyUntil, calm = (idleActions || VIEW.has('pose')) && !typing && !asleep && !happy && !mousing && t - S.lastInput > 3500;
   if (S.wantStretch) { S.wantStretch = false; if (calm && !reduceMotion) { S.act = 'stretch'; S.actUntil = t + 1700; S.nextAct = t + rnd(6000, 12000); } }
-  if (calm && idleActions && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'tilt', 'ear', 'ear', 'lick', 'lick', 'groom', 'groom', 'loaf', 'curl', 'stretch', 'yawn', 'tail']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + ({ ear: 420, lick: 3200, groom: 4600, loaf: 5200, curl: 5600 }[S.act] || 1700); S.nextAct = t + rnd(7000, 15000); }
+  if (!activeBear && calm && idleActions && !reduceMotion && t > S.nextAct) { const pool = ['lookL', 'lookR', 'tilt', 'ear', 'ear', 'lick', 'lick', 'groom', 'groom', 'loaf', 'curl', 'stretch', 'yawn', 'tail']; S.act = pool[Math.floor(Math.random() * pool.length)]; S.actUntil = t + ({ ear: 420, lick: 3200, groom: 4600, loaf: 5200, curl: 5600 }[S.act] || 1700); S.nextAct = t + rnd(7000, 15000); }
   if (S.act && (t > S.actUntil || !calm)) S.act = null;
   const looking = typing && t - S.lastKey < 1000;
   // Look toward the key that was actually pressed, judged by its position on the keyboard
@@ -773,15 +865,29 @@ function frame() {
       else if (since > STRIKE + 110) { p.mode = hover ? 'up' : 'rest'; const goal = hover ? tmpGoal.copy(UP[side]) : REST[side]; if (hover) goal.z += fwd * 0.6; p.pos.lerp(goal, ease(hover ? 20 : 9)); if (hover) p.pos.y += Math.sin(t / 240 + (side === 'L' ? 0 : 1.8)) * 0.004; }
     }
     shoulderW.copy(SHOULDER[side]); shoulderW.x += sx * shoulderW.y; shoulderW.z += fwd * shoulderW.y; shoulderW.y = shoulderW.y * (1 - fwd * fwd * 0.35) * squat + breath * 0.02 + bounce * 0.06;
-    drawLimb(p, shoulderW);
+    if (!activeBear) drawLimb(p, shoulderW);
   }
 
   renderer.render(scene, camera);
+  if (activeBear) {
+    const facing = !typing ? 'left' : look < -0.28 ? 'left' : look > 0.28 ? 'right' : 'center';
+    const mouse = mouseGroup.position;
+    const moving = activeBear.draw({
+      at: t, dt: Math.min(realDt, 0.12), source: renderer.domElement,
+      paintDevice: paintBearDevice,
+      mouse: stagePoint(mouse.x, 0.12, mouse.z), mouseOnRight: MOUSE_PAW === 'R',
+      left: bearPaw(paws.L, t), right: bearPaw(paws.R, t), facing,
+      gaze: mousing ? { x: S.gazeX * 5, y: S.gazeY * 3 } : undefined,
+      asleep, allowIdle: idleActions && !reduceMotion && !S.pet && !typing && !mousing,
+      sweat: 1 - smooth(300, 540, t - sweatAt),
+    });
+    busy ||= moving;
+  }
   // labels above the keys that were hit
   tongue.visible = (licking && paws.R.mode === 'lick') || (grooming && paws.R.mode === 'groom'); if (tongue.visible) { const k = Math.sin(t / (grooming ? 170 : 140)); tongue.position.y = -0.38 - 0.05 * k; tongue.scale.set(0.06, 0.085 + 0.03 * k, 0.04); }
   mouth.visible = yawn > 0.04; if (mouth.visible) fillPatch(mouth, 0, -0.29 - 0.05 * yawn, 0.03 + 0.085 * yawn, 0.01 + 0.14 * yawn, 0, 0.012);
-  zzz.style.display = asleep ? 'block' : 'none';
-  if (asleep) { head.getWorldPosition(proj); proj.x += 0.5; proj.y += 0.5; proj.project(camera); zzz.style.left = ((proj.x + 1) / 2 * w) + 'px'; zzz.style.top = ((1 - proj.y) / 2 * h) + 'px'; }
+  zzz.style.display = asleep && !activeBear ? 'block' : 'none';
+  if (asleep && !activeBear) { head.getWorldPosition(proj); proj.x += 0.5; proj.y += 0.5; proj.project(camera); zzz.style.left = ((proj.x + 1) / 2 * w) + 'px'; zzz.style.top = ((1 - proj.y) / 2 * h) + 'px'; }
   S.chips = S.chips.filter(c => { const out = c.gone ? (t - c.gone) / 240 : 0; if (out >= 1) { c.el.remove(); return false; }
     proj.set(c.k.x, 0.75, c.k.z).project(camera); c.el.style.left = ((proj.x + 1) / 2 * w) + 'px'; c.el.style.top = ((1 - proj.y) / 2 * h - out * 8) + 'px'; c.el.style.opacity = String(Math.min(1, (t - c.born) / 80) * (1 - out)); return true; });
   // [7paws] Win7 capture must run before the WebGL drawing buffer is cleared.
@@ -801,6 +907,7 @@ function frame() {
 // A coat is named by its id; an unknown id falls back to the first coat.
 const coatIndex = id => Math.max(0, COATS.findIndex(c => c.id === id));
 setCoat(coatIndex(options.coat)); applyShape();
+showCharacter(options.character || 'cat');
 if (manualRender) renderTimer = setInterval(() => { if (debugTicks < 3 && options.onDebug) { debugTicks++; options.onDebug('render:timer'); } frame(); }, 33); else scheduleFrame();
 
 /* ---------- what the app can ask of the cat ---------- */
@@ -864,7 +971,7 @@ const captureDomText = (ctx, el, stageRect, scaleX, scaleY, opacity) => {
   ctx.restore();
 };
 const renderCaptureFrame = opacity => {
-  const source = renderer.domElement, width = source.width, height = source.height;
+  const source = activeBear ? activeBear.canvas : renderer.domElement, width = source.width, height = source.height;
   const stageRect = stageEl.getBoundingClientRect();
   if (width < 8 || height < 8 || stageRect.width <= 0 || stageRect.height <= 0) return null;
   if (!captureCanvas) captureCanvas = document.createElement('canvas');
@@ -888,19 +995,21 @@ return {
   coats: COATS.map(c => c.id),
   setAfterRender(callback) { afterRender = callback; },
   captureFrame(opacity) { return renderCaptureFrame(opacity); },
+  playExit,
+  releasePet: endPet,
   headSideAt(clientX, clientY) {
     return onHeadAt({ target: stageEl, clientX, clientY });
   },
   hitRegions() {
     if (!stageEl.clientWidth || !stageEl.clientHeight) return [];
     scene.updateMatrixWorld(true);
-    return [
+    if (activeBear) return activeBear.hitRegions();
+    const petRegions = [
       hitExpand([head]),
       hitExpand([torso, ...hindFeet, paws.L.rim, paws.L.core, paws.L.root, paws.L.foot, paws.R.rim, paws.R.core, paws.R.root, paws.R.foot]),
       hitExpand([tail]),
-      hitExpand([activeLayout.group]),
-      hitExpand([mouseGroup]),
     ];
+    return [...petRegions, hitExpand([activeLayout.group]), hitExpand([mouseGroup])];
   },
   setPointerNdc(x, y) {
     S.pointer = { x, y };
@@ -926,13 +1035,20 @@ return {
     const at = performance.now(); setTimeout(() => { if (!dead && lastStrikeAt < at && !S.down.size && !shownKeys.size) plainTap(side); }, 45);
   },
   setOptions(o) {
+    if ('character' in o) showCharacter(o.character);
     if ('showKeyboard' in o) { showKeyboard = !!o.showKeyboard; activeLayout.group.visible = showKeyboard; }
     if ('showMouse' in o) mouseGroup.visible = !!o.showMouse;
     if ('followKeys' in o) { followKeys = !!o.followKeys; if (!followKeys) { [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); } }
     if ('leftMouse' in o) setHanded(!!o.leftMouse);
     if ('coat' in o) setCoat(coatIndex(o.coat));
     if ('sleepMinutes' in o && !VIEW.get('sleep')) SLEEP_AFTER = (+o.sleepMinutes > 0 ? clamp(+o.sleepMinutes, 1, 120) : 1e12) * 60000;
-    if ('idleActions' in o) { idleActions = !!o.idleActions; S.act = null; S.nextAct = performance.now() + rnd(6000, 11000); }
+    if ('idleActions' in o && idleActions !== !!o.idleActions) {
+      const t = performance.now();
+      idleActions = !!o.idleActions;
+      S.act = null;
+      S.nextAct = t + rnd(6000, 11000);
+      if (!idleActions) activeBear?.endIdle(t);
+    }
     if ('showKeyLabels' in o) {
       showKeyLabels = !!o.showKeyLabels;
       if (!showKeyLabels) { S.chips.forEach(c => c.el.remove()); S.chips = []; }
@@ -946,8 +1062,8 @@ return {
   mouseWheel(dir) { const t = performance.now(); wake(t); S.lastMouse = t; S.wheelAt = t; S.wheelDir = Math.sign(dir) || 1; S.wigX = clamp(S.wigX + rnd(-0.02, 0.02), -0.16, 0.16); },
   clear() { wake(performance.now()); [...S.down.keys()].forEach(keyUp); shownKeys = new Set(); downAt.clear(); buttonsDown = 0; buttonsAt = 0; S.mouseDown = false; },
   state() { const t = performance.now(); return sleeping(t) ? 'sleeping' : S.pet || t < S.happyUntil ? 'petting' : t - S.lastKey < 3000 ? 'typing' : mouseGroup.visible && t - S.lastMouse < 2200 ? 'mouse' : 'idle'; },
-  idleAction() { return S.act || ''; },
+  idleAction() { return activeBear ? activeBear.action : S.act || ''; },
   fastForwardToSleep() { S.sleepAt = performance.now(); S.lastKey = S.lastMouse = -1e9; },
-  destroy() { dead = true; afterRender = null; clearInterval(letGo); clearInterval(renderTimer); clearTimeout(pauseTimer); cancelAnimationFrame(raf); offs.forEach(f => f()); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },
+  destroy() { dead = true; afterRender = null; clearInterval(letGo); clearInterval(renderTimer); clearTimeout(pauseTimer); cancelAnimationFrame(raf); offs.forEach(f => f()); bearLayer?.destroy(); S.chips.forEach(c => c.el.remove()); zzz.remove(); renderer.domElement.remove(); renderer.dispose(); },
 };
 };

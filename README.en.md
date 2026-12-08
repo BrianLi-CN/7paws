@@ -105,20 +105,18 @@ xattr -cr /Applications/7paws.app
 - Only these two permissions are needed; there is no third one.
 - Use the `aarch64` package on Apple Silicon and `x64` on Intel; don't run the app directly from the DMG or the Downloads folder.
 
-If the notice persists after enabling the switches:
+If the notice persists, especially after an update:
 
-1. Quit 7paws completely from the menu bar and make sure no process remains;
-2. Make sure the app is in `/Applications` and matches the machine's architecture;
-3. Clear the quarantine attribute and old grants:
+1. Quit 7paws completely from the menu bar. Place the current build in `/Applications` or `~/Applications` and open it there once so macOS registers the right copy.
+2. In **Device Control & Data Access** (**Accessibility** on older macOS versions) and **Input Monitoring**, use **−** to remove the old 7paws entry.
+3. In each list, use **+** to add the current `7paws.app`, turn both switches on, and relaunch it from the same path. Press **⌘⇧G** in the file picker to enter the path.
+
+macOS ties grants for ad-hoc signed apps to a specific build. The old switches can appear enabled while macOS still denies global input access to the updated app. If the old entries persist, reset just these two 7paws grants in Terminal, then add and reopen the current build.
 
 ```bash
-xattr -cr /Applications/7paws.app
-tccutil reset All com.qoder.7paws
+tccutil reset Accessibility com.qoder.7paws
+tccutil reset ListenEvent com.qoder.7paws
 ```
-
-4. Re-add `/Applications/7paws.app` with **+** in Accessibility and Input Monitoring and turn both switches on; fully quit and relaunch.
-5. On macOS 26/27, if the switches are already on but launching still asks "7paws wants to control this Mac and access your data": turn both switches off and on again so the system rebinds the grant to the current build, then fully quit and relaunch. Release builds are ad-hoc signed and grants bind to a specific build, so an update may require confirming once more.
-6. If it still doesn't work, proper distribution needs Developer ID signing and notarization.
 
 ## Windows installation
 

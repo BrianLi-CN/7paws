@@ -15,13 +15,13 @@ struct TrayLabels {
 fn tray_labels(language: &str) -> TrayLabels {
     match language {
         "zh-CN" => TrayLabels {
-            show_pet: "显示小猫",
+            show_pet: "显示桌宠",
             lock_through: "锁定鼠标穿透（Alt 解锁）",
             settings: "设置…",
             quit: "退出",
         },
         "zh-TW" => TrayLabels {
-            show_pet: "顯示小貓",
+            show_pet: "顯示桌寵",
             lock_through: "鎖定滑鼠穿透（Alt 解鎖）",
             settings: "設定…",
             quit: "結束",
@@ -134,7 +134,7 @@ pub fn setup_tray(app: &AppHandle, settings: Arc<Mutex<AppSettings>>) -> tauri::
                 let _ = app.emit("cat-settings", out);
             }
             "open_menu" => crate::show_settings_window(app),
-            "quit" => app.exit(0),
+            "quit" => crate::request_quit(app),
             _ => {}
         })
         .build(app)?;

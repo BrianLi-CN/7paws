@@ -26,6 +26,8 @@ pub(crate) const COATS: &[&str] = &[
 pub struct AppSettings {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_scale: Option<f64>,
     pub scale: f64,
     pub opacity: f64,
     pub always_on_top: bool,
@@ -36,6 +38,7 @@ pub struct AppSettings {
     pub run_as_admin: bool,
     pub privacy_mode: bool,
     pub left_mouse: bool,
+    pub character: String,
     pub coat: String,
     pub sleep_minutes: u32,
     pub idle_actions: bool,
@@ -57,6 +60,7 @@ impl Default for AppSettings {
         Self {
             x: None,
             y: None,
+            position_scale: None,
             scale: 0.6,
             opacity: 1.0,
             always_on_top: true,
@@ -67,6 +71,7 @@ impl Default for AppSettings {
             run_as_admin: false,
             privacy_mode: false,
             left_mouse: false,
+            character: "cat".to_string(),
             coat: "tuxedo".to_string(),
             sleep_minutes: 5,
             idle_actions: true,
@@ -98,10 +103,18 @@ pub(crate) fn is_hex_color(value: &str) -> bool {
 }
 
 impl AppSettings {
+    pub fn select_cat(&mut self, coat: String) {
+        self.character = "cat".to_string();
+        self.coat = coat;
+    }
+
     pub fn normalize(&mut self) {
         self.scale = self.scale.clamp(MIN_SCALE, MAX_SCALE);
         self.opacity = self.opacity.clamp(0.1, 1.0);
         self.sleep_minutes = self.sleep_minutes.min(120);
+        if !matches!(self.character.as_str(), "cat" | "yier" | "bubu") {
+            self.character = "cat".to_string();
+        }
         self.reminder_interval_minutes = self.reminder_interval_minutes.clamp(1, 1440);
         self.reminder_text = self.reminder_text.chars().take(120).collect();
         // Custom coat ids are validated against cats.json by the app; here only the shape is checked.
@@ -489,10 +502,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.capture_background, "green");
+        assert_eq!(settings.character, "cat");
         assert_eq!((settings.x, settings.y), (Some(120), Some(240)));
         assert_eq!((settings.scale, settings.opacity), (0.8, 0.5));
         assert_eq!(settings.keyboard_layout, "104");
         assert!(settings.privacy_mode);
+    }
+
+    #[test]
+    fn characters_persist_and_switching_to_a_cat_restores_its_coat() {
+        for character in ["cat", "yier", "bubu", "unknown"] {
+            let mut settings = AppSettings {
+                character: character.to_string(),
+                coat: "orange".to_string(),
+                ..AppSettings::default()
+            };
+            settings.normalize();
+            let json = serde_json::to_string(&settings).unwrap();
+            let mut restored: AppSettings = serde_json::from_str(&json).unwrap();
+            let expected = if character == "unknown" { "cat" } else { character };
+            assert_eq!(restored.character, expected);
+            assert_eq!(restored.coat, "orange");
+            restored.select_cat("cream".to_string());
+            assert_eq!(restored.character, "cat");
+            assert_eq!(restored.coat, "cream");
+        }
     }
 
     #[test]

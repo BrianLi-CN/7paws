@@ -7,13 +7,15 @@ import { defaultSettings } from "./defaults";
 import { CAPTURE_BACKGROUNDS } from "./captureBackgrounds";
 import { applyStaticI18n, currentLanguage, resolveLanguage, setLanguage, t } from "./i18n";
 import type { MessageKey } from "./i18n";
-import type { AppSettings, CatPattern, CatSpot, CustomCat } from "./types";
+import { isPetCharacter, type AppSettings, type CatPattern, type CatSpot, type CustomCat } from "./types";
 
 const isTauri = "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
 const isWindows = /Windows/i.test(navigator.userAgent);
 
 const menuEl = document.getElementById("menu") as HTMLDivElement;
 const coatsEl = document.getElementById("coats") as HTMLDivElement;
+const characterSelect = document.getElementById("characterSelect") as HTMLButtonElement;
+const characterLabel = characterSelect.querySelector(".dropdown-label") as HTMLSpanElement;
 const scaleSlider = document.getElementById("scaleSlider") as HTMLInputElement;
 const scaleValue = document.getElementById("scaleValue") as HTMLSpanElement;
 const opacitySlider = document.getElementById("opacitySlider") as HTMLInputElement;
@@ -103,6 +105,14 @@ interface Choice {
   value: string;
   label: string;
   badge?: string;
+}
+
+function characterChoices(): Choice[] {
+  return [
+    { value: "cat", label: t("character.cat") },
+    { value: "yier", label: t("character.yier") },
+    { value: "bubu", label: t("character.bubu") },
+  ];
 }
 
 function layoutChoices(): Choice[] {
@@ -783,6 +793,7 @@ function syncControls() {
   privacyInput.checked = settings.privacyMode;
   purrPetInput.checked = settings.purrPet;
   purrSleepInput.checked = settings.purrSleep;
+  purrPetInput.disabled = purrSleepInput.disabled = settings.character !== "cat";
   idleActionsInput.checked = settings.idleActions;
   labelsInput.checked = settings.showKeyLabels;
   reminderEnabledInput.checked = settings.reminderEnabled;
@@ -793,6 +804,8 @@ function syncControls() {
   }
   mcpEnabledInput.checked = settings.mcpEnabled;
   syncMcpClient();
+  characterLabel.textContent = t(`character.${settings.character}`);
+  coatsEl.hidden = settings.character !== "cat";
   syncCoatGrid();
   menuButtonSelected(settings.coat);
   appVersionEl.textContent = appVersion === "dev" ? t("update.devPreviewTitle") : `7paws v${appVersion}`;
@@ -809,7 +822,7 @@ function syncControls() {
       : t("menu.noSpots");
     spotsClearBtn.hidden = cat.spots.length === 0;
   }
-  customCoatEl.hidden = !cat;
+  customCoatEl.hidden = !cat || settings.character !== "cat";
   requestAnimationFrame(updateMenuScroll);
 }
 
@@ -980,6 +993,12 @@ async function refresh() {
 }
 
 function bindControls() {
+  characterSelect.addEventListener("click", () => {
+    openDropdown(characterSelect, characterChoices(), () => settings.character, (value) => {
+      if (isPetCharacter(value) && value !== settings.character) void saveSettings({ character: value });
+    });
+  });
+
   scaleSlider.addEventListener("input", () => {
     const pct = Number(scaleSlider.value);
     scaleValue.textContent = `${pct}%`;

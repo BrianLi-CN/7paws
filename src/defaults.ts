@@ -13,6 +13,7 @@ export const defaultSettings: AppSettings = {
   runAsAdmin: false,
   privacyMode: false,
   leftMouse: false,
+  character: "cat",
   coat: "tuxedo",
   sleepMinutes: 5,
   idleActions: true,

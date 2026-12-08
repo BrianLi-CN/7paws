@@ -20,10 +20,12 @@ use config::{
     config_path, load_settings, save_settings, set_autostart, try_load_settings, AppSettings,
     MAX_SCALE, MIN_SCALE,
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(any(target_os = "macos", test))]
+use tauri::{LogicalPosition, PhysicalSize};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State, WebviewWindow,
 };
@@ -79,6 +81,7 @@ pub struct AppState {
     custom_cats: Arc<Mutex<Vec<cats::CustomCat>>>,
     dragging: Arc<AtomicBool>,
     hit_regions: Arc<Mutex<Vec<[f64; 4]>>>,
+    quit_state: AtomicU8,
     /// Epoch millis until which the settings window hosts a native dialog
     /// (file picker) and must not be auto-closed by the global mouse hook.
     settings_modal_until: Arc<AtomicU64>,
@@ -276,6 +279,7 @@ fn bottom_right_position(app: &AppHandle, layout: &str, scale: f64, sf: f64) -> 
     PhysicalPosition::new(pad_x, pad_y)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn clamp_to_primary(app: &AppHandle, x: i32, y: i32, w: i32, h: i32) -> PhysicalPosition<i32> {
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let mx = monitor.position().x;
@@ -288,6 +292,66 @@ fn clamp_to_primary(app: &AppHandle, x: i32, y: i32, w: i32, h: i32) -> Physical
         );
     }
     PhysicalPosition::new(x, y)
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy)]
+struct DisplayBounds {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn restore_window_position(
+    position: PhysicalPosition<i32>,
+    saved_scale: Option<f64>,
+    size: LogicalSize<f64>,
+    displays: &[DisplayBounds],
+    primary: Option<DisplayBounds>,
+) -> LogicalPosition<f64> {
+    let saved_scale = saved_scale.filter(|scale| scale.is_finite() && *scale > 0.0);
+    let display = displays
+        .iter()
+        .copied()
+        .find(|display| {
+            let factor = saved_scale.map_or(1.0, |scale| display.scale / scale);
+            point_in_rect(
+                display.position,
+                display.size,
+                f64::from(position.x) * factor,
+                f64::from(position.y) * factor,
+            )
+        })
+        .or(primary);
+    let Some(display) = display else {
+        return position.to_logical(saved_scale.unwrap_or(1.0));
+    };
+    let origin: LogicalPosition<f64> = display.position.to_logical(display.scale);
+    let bounds: LogicalSize<f64> = display.size.to_logical(display.scale);
+    let position: LogicalPosition<f64> = position.to_logical(saved_scale.unwrap_or(display.scale));
+    LogicalPosition::new(
+        position.x.clamp(origin.x, origin.x + (bounds.width - size.width).max(0.0)),
+        position.y.clamp(origin.y, origin.y + (bounds.height - size.height).max(0.0)),
+    )
+}
+
+#[cfg(target_os = "macos")]
+impl From<tauri::Monitor> for DisplayBounds {
+    fn from(monitor: tauri::Monitor) -> Self {
+        Self {
+            position: *monitor.position(),
+            size: *monitor.size(),
+            scale: monitor.scale_factor(),
+        }
+    }
+}
+
+fn window_position_scale(_win: &WebviewWindow) -> Option<f64> {
+    #[cfg(target_os = "macos")]
+    return _win.scale_factor().ok();
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 #[cfg(windows)]
@@ -417,10 +481,10 @@ fn start_hit_test_loop(
 
 fn start_position_watcher(app: AppHandle, settings: Arc<Mutex<AppSettings>>) {
     thread::spawn(move || {
-        let mut last: Option<(i32, i32)> = None;
+        let mut last = None;
         loop {
             thread::sleep(Duration::from_millis(700));
-            let Some(_win) = app.get_webview_window("main") else {
+            let Some(win) = app.get_webview_window("main") else {
                 continue;
             };
             if !main_window_is_visible(&app) {
@@ -429,16 +493,18 @@ fn start_position_watcher(app: AppHandle, settings: Arc<Mutex<AppSettings>>) {
             let Some((x, y, _, _)) = main_window_rect(&app) else {
                 continue;
             };
-            if last == Some((x, y)) {
+            let scale = window_position_scale(&win);
+            if last == Some((x, y, scale)) {
                 continue;
             }
-            last = Some((x, y));
             let mut s = settings.lock().unwrap();
-            if s.x != Some(x) || s.y != Some(y) {
+            if s.x != Some(x) || s.y != Some(y) || s.position_scale != scale {
                 s.x = Some(x);
                 s.y = Some(y);
+                s.position_scale = scale;
                 save_settings(&s);
             }
+            last = Some((x, y, scale));
         }
     });
 }
@@ -469,6 +535,7 @@ fn update_settings(
     s.autostart = patch.autostart;
     s.privacy_mode = patch.privacy_mode;
     s.left_mouse = patch.left_mouse;
+    s.character = patch.character;
     s.coat = patch.coat;
     if !cats::is_builtin_coat(&s.coat) {
         let known = state
@@ -508,6 +575,7 @@ fn update_settings(
             if let Some((x, y)) = resize_anchored_bottom_center(&win, &s.keyboard_layout, s.scale) {
                 s.x = Some(x);
                 s.y = Some(y);
+                s.position_scale = window_position_scale(&win);
             }
         }
     }
@@ -827,7 +895,7 @@ fn save_custom_cat(
 
     if activate {
         let mut s = state.settings.lock().unwrap();
-        s.coat = saved.id.clone();
+        s.select_cat(saved.id.clone());
         save_settings(&s);
         let out = s.clone();
         drop(s);
@@ -935,13 +1003,25 @@ fn reset_position(app: AppHandle, state: State<'_, AppState>) {
     let mut s = state.settings.lock().unwrap();
     if let Some(win) = app.get_webview_window("main") {
         let sf = win.scale_factor().unwrap_or(1.0);
+        #[cfg(target_os = "macos")]
+        let sf = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map_or(sf, |monitor| monitor.scale_factor());
         let pos = bottom_right_position(&app, &s.keyboard_layout, s.scale, sf);
-        #[cfg(not(all(windows, feature = "win7")))]
+        #[cfg(target_os = "macos")]
+        let _ = win.set_position(pos.to_logical::<f64>(sf));
+        #[cfg(not(any(target_os = "macos", all(windows, feature = "win7"))))]
         let _ = win.set_position(pos);
         #[cfg(all(windows, feature = "win7"))]
         win7::set_position(pos.x, pos.y);
         s.x = Some(pos.x);
         s.y = Some(pos.y);
+        #[cfg(target_os = "macos")]
+        {
+            s.position_scale = Some(sf);
+        }
         save_settings(&s);
         let out = s.clone();
         drop(s);
@@ -1015,11 +1095,60 @@ fn win7_set_over_head(over: bool) {
     }
 }
 
-#[tauri::command]
-fn quit_app(app: AppHandle) {
+pub(crate) fn request_quit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state
+        .quit_state
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let animate = state
+        .settings
+        .lock()
+        .map(|settings| settings.character != "cat")
+        .unwrap_or(false)
+        && main_window_is_visible(app);
+    if !animate || app.emit_to("main", "pet-exit", ()).is_err() {
+        complete_quit(app);
+        return;
+    }
+    if let Some(settings) = app.get_webview_window("settings") {
+        let _ = settings.hide();
+    }
+    // Complete the exit when the animation ends, even if the webview loses the event.
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(3200));
+        complete_quit(&handle);
+    });
+}
+
+fn complete_quit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state
+        .quit_state
+        .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
     #[cfg(all(windows, feature = "win7"))]
     win7::shutdown();
     app.exit(0);
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    request_quit(&app);
+}
+
+#[tauri::command]
+fn finish_pet_exit(app: AppHandle, window: WebviewWindow) {
+    if window.label() == "main" {
+        complete_quit(&app);
+    }
 }
 
 fn file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -1033,6 +1162,8 @@ fn settings_equal_ignoring_position(a: &AppSettings, b: &AppSettings) -> bool {
     b.x = None;
     a.y = None;
     b.y = None;
+    a.position_scale = None;
+    b.position_scale = None;
     a == b
 }
 
@@ -1104,6 +1235,7 @@ fn start_storage_watcher(
                             // Window position stays runtime-owned.
                             disk.x = s.x;
                             disk.y = s.y;
+                            disk.position_scale = s.position_scale;
                             let prev_scale = s.scale;
                             let prev_layout = s.keyboard_layout.clone();
                             let prev_top = s.always_on_top;
@@ -1224,6 +1356,7 @@ fn run_inner(_restarting: bool) {
             custom_cats: custom_cats.clone(),
             dragging,
             hit_regions,
+            quit_state: AtomicU8::new(0),
             settings_modal_until,
         })
         .setup(move |app| {
@@ -1252,26 +1385,70 @@ fn run_inner(_restarting: bool) {
                 let _ = win.set_size(Size::Logical(LogicalSize::new(w, h)));
                 let _ = win.set_always_on_top(s.always_on_top);
 
-                let sf = win.scale_factor().unwrap_or(1.0);
-                let pw = (w * sf).round() as i32;
-                let ph = (h * sf).round() as i32;
-                let pos = if let (Some(x), Some(y)) = (s.x, s.y) {
-                    clamp_to_primary(&handle, x, y, pw, ph)
-                } else {
-                    bottom_right_position(&handle, &s.keyboard_layout, s.scale, sf)
-                };
-                #[cfg(not(all(windows, feature = "win7")))]
-                let _ = win.set_position(pos);
-                #[cfg(all(windows, feature = "win7"))]
+                #[cfg(target_os = "macos")]
                 {
-                    if !win7::init(handle.clone(), pos.x, pos.y, pw as u32, ph as u32, s.always_on_top) {
-                        win7::debug_log("setup:presenter_init_failed");
-                        eprintln!("failed to create the Windows 7 layered presenter");
+                    let primary = handle
+                        .primary_monitor()
+                        .ok()
+                        .flatten()
+                        .map(DisplayBounds::from);
+                    let sf = primary
+                        .map(|display| display.scale)
+                        .unwrap_or_else(|| win.scale_factor().unwrap_or(1.0));
+                    let pos = match (s.x, s.y) {
+                        (Some(x), Some(y)) => {
+                            let displays: Vec<_> = handle
+                                .available_monitors()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(DisplayBounds::from)
+                                .collect();
+                            // Tao interprets physical positions using the window's current screen.
+                            restore_window_position(
+                                PhysicalPosition::new(x, y),
+                                s.position_scale,
+                                LogicalSize::new(w, h),
+                                &displays,
+                                primary,
+                            )
+                        }
+                        _ => {
+                            bottom_right_position(&handle, &s.keyboard_layout, s.scale, sf)
+                                .to_logical(sf)
+                        }
+                    };
+                    let _ = win.set_position(pos);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let sf = win.scale_factor().unwrap_or(1.0);
+                    let pw = (w * sf).round() as i32;
+                    let ph = (h * sf).round() as i32;
+                    let pos = if let (Some(x), Some(y)) = (s.x, s.y) {
+                        clamp_to_primary(&handle, x, y, pw, ph)
+                    } else {
+                        bottom_right_position(&handle, &s.keyboard_layout, s.scale, sf)
+                    };
+                    #[cfg(not(all(windows, feature = "win7")))]
+                    let _ = win.set_position(pos);
+                    #[cfg(all(windows, feature = "win7"))]
+                    {
+                        if !win7::init(
+                            handle.clone(),
+                            pos.x,
+                            pos.y,
+                            pw as u32,
+                            ph as u32,
+                            s.always_on_top,
+                        ) {
+                            win7::debug_log("setup:presenter_init_failed");
+                            eprintln!("failed to create the Windows 7 layered presenter");
+                        }
+                        let _ = win.set_position(PhysicalPosition::new(-30000, -30000));
+                        let _ = win.set_ignore_cursor_events(true);
+                        let _ = win.show();
+                        win7::force_tool_window(&win);
                     }
-                    let _ = win.set_position(PhysicalPosition::new(-30000, -30000));
-                    let _ = win.set_ignore_cursor_events(true);
-                    let _ = win.show();
-                    win7::force_tool_window(&win);
                 }
             } else {
                 #[cfg(all(windows, feature = "win7"))]
@@ -1323,6 +1500,7 @@ fn run_inner(_restarting: bool) {
             win7_begin_drag,
             win7_set_over_head,
             quit_app,
+            finish_pet_exit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 7paws");
@@ -1330,8 +1508,56 @@ fn run_inner(_restarting: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cursor_to_window_pixels, point_in_rect};
-    use tauri::{PhysicalPosition, PhysicalSize};
+    use super::{cursor_to_window_pixels, point_in_rect, restore_window_position, DisplayBounds};
+    use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+
+    #[test]
+    fn restore_pet_position_from_an_older_retina_secondary_display_setting() {
+        let primary = DisplayBounds {
+            position: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(2624, 1696),
+            scale: 1.0,
+        };
+        let secondary = DisplayBounds {
+            position: PhysicalPosition::new(5248, 278),
+            size: PhysicalSize::new(6016, 3384),
+            scale: 2.0,
+        };
+        let saved = PhysicalPosition::new(6056, 662);
+        let size = LogicalSize::new(396.0, 288.0);
+        assert_eq!(
+            restore_window_position(saved, None, size, &[primary, secondary], Some(primary)),
+            LogicalPosition::new(3028.0, 331.0),
+        );
+        assert_eq!(
+            restore_window_position(saved, Some(2.0), size, &[primary], Some(primary)),
+            LogicalPosition::new(2228.0, 331.0),
+        );
+    }
+
+    #[test]
+    fn restore_pet_position_uses_saved_scale_when_display_pixel_bounds_overlap() {
+        let primary = DisplayBounds {
+            position: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(2880, 1800),
+            scale: 2.0,
+        };
+        let secondary = DisplayBounds {
+            position: PhysicalPosition::new(1440, 0),
+            size: PhysicalSize::new(1920, 1080),
+            scale: 1.0,
+        };
+        assert_eq!(
+            restore_window_position(
+                PhysicalPosition::new(1700, 200),
+                Some(1.0),
+                LogicalSize::new(396.0, 288.0),
+                &[primary, secondary],
+                Some(primary),
+            ),
+            LogicalPosition::new(1700.0, 200.0),
+        );
+    }
 
     #[test]
     fn secondary_display_cursor_hits_the_window_with_mixed_scales() {

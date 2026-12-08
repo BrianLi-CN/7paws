@@ -33,6 +33,10 @@ body {
   inset: 0;
 }
 
+#stage canvas[hidden] {
+  display: none;
+}
+
 #stage canvas {
   display: block;
   width: 100%;
@@ -269,6 +273,10 @@ body.settings-body .menu-head {
   font-weight: 600;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+}
+
+.coat-grid[hidden] {
+  display: none;
 }
 
 .coat-grid {
